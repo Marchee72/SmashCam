@@ -1,89 +1,102 @@
-# SmashCam: Sistema de Cámaras Inteligentes para Canchas de Pádel
+# Visión por IP
 
-Este repositorio contiene la arquitectura completa (Prueba de Concepto) del sistema SmashCam, diseñado para operar con **0% de intervención humana**. El sistema graba partidos de pádel, procesa el video con inteligencia artificial (mockeado en esta fase) y genera videos *highlights* en formato vertical (9:16) listos para redes sociales.
+Detecta objetos y personas desde cualquier fuente de video (webcam, archivo o cámara IP
+por RTSP), y sobre cada persona: si levanta las manos, si se le ve la cara, y qué
+emoción tiene.
 
-La solución está dividida en tres microservicios principales:
+## Instalación
 
-1. **SmashCam.LocalBackend**: Orquestador local (.NET 10).
-2. **SmashCam.CloudAI**: Servicio de procesamiento en la nube (Python/FastAPI).
-3. **SmashCam.KioskUI**: Interfaz de Kiosco para los jugadores (Next.js/React).
-
----
-
-## 🛠️ Requisitos Previos
-
-Para ejecutar la solución de forma local necesitas:
-
-- **.NET 10 SDK** (para el Local Backend)
-- **Python 3.10+** (para el Cloud AI)
-- **Node.js 18+** y **npm** (para el Kiosk UI)
-- **FFmpeg**: Debes tener `ffmpeg` instalado en tu sistema (`sudo apt-get install ffmpeg` en Linux o vía Homebrew en macOS) para poder capturar streams y renderizar videos.
-
-> **Nota para Simulaciones:** En desarrollo, el Local Backend utiliza la URL de stream `rtsp://localhost:8554/cam1`. Puedes usar herramientas como MediaMTX para simular una cámara IP en tu equipo. Si la cámara falla, el backend incluye un *fallback* automático que copiará un archivo `sample.mp4` para no interrumpir el flujo.
-
----
-
-## 🚀 Cómo Ejecutar la Solución Localmente
-
-Para simular el flujo completo end-to-end, debes levantar los tres servicios de manera concurrente.
-
-### 1. Levantar Cloud AI Service (Python)
-Este servicio se encarga de recibir el video, simular la detección de mejores jugadas y utilizar FFmpeg para convertirlo a formato 9:16.
-
-```bash
-cd SmashCam.CloudAI
-python -m pip install virtualenv
-python -m virtualenv venv
-source venv/bin/activate
-pip install fastapi uvicorn requests python-multipart
-python -m uvicorn main:app --host 0.0.0.0 --port 8000
+```powershell
+py -3.11 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
-El servicio quedará escuchando en `http://localhost:8000`.
 
-### 2. Levantar Local Edge Orchestrator (.NET)
-Este servicio orquesta las cámaras locales, gestiona los turnos en una base de datos SQLite y se comunica con el servicio Cloud.
+Python 3.11 y no 3.14: las ruedas de onnxruntime/openvino todavía no están para 3.14.
 
-```bash
-cd SmashCam.LocalBackend
-dotnet build
-dotnet run --urls="http://localhost:5000"
+## Uso
+
+```powershell
+.venv\Scripts\python.exe main.py --source 0                      # webcam
+.venv\Scripts\python.exe main.py --source video.mp4              # archivo
+.venv\Scripts\python.exe main.py --source rtsp://user:pass@ip/…  # cámara IP
 ```
-El servicio local quedará escuchando en `http://localhost:5000`.
 
-### 3. Levantar Kiosk UI (Next.js)
-Esta es la interfaz de usuario estilo "Tablet" que utilizan los jugadores para iniciar y finalizar los partidos.
+La ventana muestra el video con las cajas, el esqueleto y el número de cada persona, y
+un panel a la derecha con el texto: FPS, objetos detectados con su cantidad, y por
+persona si tiene las manos arriba, si se le ve la cara y qué emoción. El texto va al
+panel a propósito: encima del video se pisa con las cajas y no se lee.
 
-```bash
-cd SmashCam.KioskUI
-npm install
-npm run dev -- -p 3000
+`q` cierra la ventana. Los eventos se van escribiendo en `events.jsonl`.
+
+Cuando alguien levanta las manos se guarda un clip con los **30 segundos previos** al
+gesto en `clips/`, y el nombre del archivo queda en el evento para poder correlacionarlo:
+
+```powershell
+.venv\Scripts\python.exe main.py --source 0 --preroll 15   # 15 segundos en vez de 30
+.venv\Scripts\python.exe main.py --source 0 --preroll 0    # no grabar nada
 ```
-La UI estará disponible en tu navegador en `http://localhost:3000`.
 
----
+Flags: `--device intel:gpu` (acelera con la GPU Intel vía OpenVINO, exporta los modelos
+la primera vez), `--preroll` (segundos de clip, 0 lo apaga), `--clips-dir`,
+`--no-objects`, `--no-pose`, `--no-emotion`, `--headless`, `--conf`, `--imgsz`.
 
-## ⚙️ Configuración Adicional
+Medido en un Core Ultra 7 258V con Arc 140V, 640x480 con 3 personas en cuadro:
+**7.2 FPS en CPU → 22.1 FPS con `--device intel:gpu`**. Solo pose (`--no-objects
+--no-emotion`) llega a 50 FPS, así que si necesitás más velocidad, apagá lo que no uses
+antes de tocar otra cosa.
 
-La solución viene pre-configurada para que los servicios se comuniquen entre sí asumiendo que corren en los puertos por defecto indicados arriba (`5000` para .NET, `8000` para Python).
+Las perillas de calibración (confianza mínima de keypoints, cuántos frames seguidos
+hacen falta para el gesto, cada cuánto se recalcula la emoción, `PREROLL_SEC` y
+`JPEG_QUALITY`) están como constantes arriba de `main.py`.
 
-- **Cambiar Endpoints**: Si necesitas cambiar la URL de la nube, puedes inyectar o modificar los valores en el archivo `appsettings.json` o `appsettings.Development.json` dentro de `SmashCam.LocalBackend`.
-  ```json
-  {
-    "CloudAI": {
-      "Endpoint": "http://localhost:8000/api/process_video"
-    },
-    "LocalWebhook": "http://localhost:5000/api/match/webhook"
-  }
-  ```
-- **Modo Mock de Inteligencia Artificial**: Por defecto, el Cloud Service procesa el endpoint utilizando `mock_mode=true` para saltarse los pesados cómputos de GPU (YOLOv8, Optical Flow) y directamente generar los clips y recortes con tiempos ficticios. Esta bandera es enviada por el `LocalBackend` en cada subida de archivo.
+## Cómo funciona
 
----
+Un solo modelo de pose resuelve tres cosas: detecta personas, da los 17 keypoints para
+el gesto, y los keypoints de la cara (nariz, ojos, orejas) sirven para saber si se ve la
+cara y para recortarla y pasarla al clasificador de emoción. En paralelo corre un
+detector de objetos con las 80 clases de COCO.
 
-## 🧪 Simulando un Flujo Completo
+Modelos: YOLO26n y YOLO26n-pose (`ultralytics`, licencia AGPL-3.0), emoción con
+`hsemotion-onnx` (8 clases).
 
-1. Abre tu navegador y dirígete a `http://localhost:3000` (Kiosk UI).
-2. Presiona **INICIAR PARTIDO**. (Verás que el LocalBackend en la terminal registra que inicia la captura de video vía FFmpeg).
-3. Espera un momento y luego presiona **FINALIZAR PARTIDO**.
-4. La UI entrará en estado *"Procesando Video"*. En la terminal verás cómo el LocalBackend detiene FFmpeg y sube el archivo (o su *fallback*) al servicio Cloud AI.
-5. El Cloud AI renderizará el clip (con formato vertical 9:16) y ejecutará el Webhook de retorno al LocalBackend.
-6. Automáticamente, el Kiosco detectará el evento completado y te mostrará el botón con el enlace ficticio para ver el Highlight. ¡Listo!
+El clip previo sale de un buffer en RAM: cada frame crudo se codifica a JPEG apenas se
+lee (~1 MB por segundo a 864x480; los mismos frames sin comprimir serían casi 30 veces
+más) y el buffer se poda por timestamp, así que se autocalibra al FPS real en vez de
+depender de un valor nominal. Al disparar el gesto se vuelca a mp4 en un hilo aparte: son
+1-2 segundos de trabajo y sería justo el peor momento para congelar el loop. El clip
+guarda el video limpio, sin cajas ni esqueleto. Un cooldown del mismo largo que el
+pre-roll evita clips casi idénticos cuando varias personas levantan la mano a la vez.
+
+## Test
+
+```powershell
+.venv\Scripts\python.exe test_rules.py
+```
+
+## Cámaras Xiaomi (C400)
+
+La C400 no expone RTSP: solo habla con la nube de Mi Home. Se la traduce con
+[go2rtc](https://go2rtc.org/internal/xiaomi/), que soporta el protocolo CS2 de Xiaomi
+(modelos `chuangmi.camera.039a04` de 2022 y `039c04` de 2024).
+
+Bajá el binario de go2rtc a `tools/`, arrancalo desde la raíz del repo, abrí
+http://localhost:1984 → **Add** → **Xiaomi**, logueate con tu cuenta Mi y elegí la
+cámara. Eso escribe el token en `go2rtc.yaml`; después agregás el stream a mano:
+
+```yaml
+streams:
+  c400: xiaomi://<account_id>:<region>@<ip>?did=<did>&model=chuangmi.camera.039a04
+```
+
+go2rtc la republica en `rtsp://127.0.0.1:8554/c400`, que entra en `--source` como
+cualquier otra cámara. `go2rtc.yaml` está en `.gitignore` porque lleva el token.
+
+Probado y funcionando: **864x480 a 24 FPS**, ~1 segundo de retraso, sin acumular lag.
+`main.py` ya fuerza `rtsp_transport=tcp` y buffer de 1 frame para las fuentes RTSP, así
+que no hace falta configurar nada.
+
+Los primeros frames de una fuente RTSP salen grises hasta que llega un keyframe (verás
+`hevc: Could not find ref with POC 0` en consola). Es normal, dura menos de un segundo.
+
+El endpoint de snapshot de go2rtc (`/api/frame.jpeg`) tira 500 sin ffmpeg instalado. No
+importa: OpenCV trae su propio decoder y lee el RTSP igual.
