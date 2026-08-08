@@ -1,0 +1,13 @@
+# Copiar a go2rtc.yaml y completar. go2rtc.yaml está en .gitignore: lleva credenciales.
+# El account_id y el token salen de loguearte con tu cuenta Mi en el WebUI de go2rtc
+# (http://localhost:1984 → Add → Xiaomi). El did y el model los muestra el mismo WebUI.
+# Región: cn, de, us, sg, ru, i2 (la de tu cuenta Mi Home).
+
+xiaomi:
+  ACCOUNT_ID: "V1:TOKEN_GENERADO_POR_EL_WEBUI"
+
+streams:
+  c400: xiaomi://ACCOUNT_ID:REGION@IP_DE_LA_CAMARA?did=DEVICE_ID&model=chuangmi.camera.039a04
+
+# Queda expuesta en rtsp://127.0.0.1:8554/c400
+# Si va con lag, agregar &subtype=sd al final de la URL de arriba.
